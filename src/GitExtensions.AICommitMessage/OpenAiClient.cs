@@ -17,18 +17,23 @@ namespace GitExtensions.AICommitMessage
     /// </summary>
     internal sealed class OpenAiClient
     {
+        internal const string OpenAiUrl = "https://api.openai.com/v1";
+        internal const string Luna = "gpt-6-luna";
+
         private readonly string _baseUrl;
         private readonly string _apiKey;
         private readonly string _model;
+        private readonly string? _reasoningEffort;
         private readonly double? _temperature;
 
-        public OpenAiClient(string baseUrl, string apiKey, string model, string? temperature = null)
+        public OpenAiClient(string baseUrl, string apiKey, string model, string? temperature = null, string? reasoningEffort = null)
         {
             _baseUrl = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
             _apiKey = (apiKey ?? string.Empty).Trim();
-            _model = string.IsNullOrWhiteSpace(model) ? "gpt-4o-mini" : model.Trim();
+            _model = string.IsNullOrWhiteSpace(model) ? Luna : model.Trim();
+            _reasoningEffort = reasoningEffort?.Trim();
 
-            if (!string.IsNullOrWhiteSpace(temperature))
+            if (!string.IsNullOrWhiteSpace(temperature) && AllowsTemperature(_baseUrl, _model, _reasoningEffort))
             {
                 if (!double.TryParse(temperature, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
                     || !double.IsFinite(value) || value < 0 || value > 2)
@@ -42,14 +47,14 @@ namespace GitExtensions.AICommitMessage
             }
         }
 
-        public async Task<string> CompleteAsync(string systemPrompt, string diff, CancellationToken cancellationToken = default)
-        {
-            if (string.IsNullOrWhiteSpace(_baseUrl))
-            {
-                throw new InvalidOperationException(
-                    "API base URL is not configured. Set it in Settings → Plugins → AI Commit Message.");
-            }
+        // Luna defaults to medium when the effort is omitted. Other endpoints may use different rules.
+        internal static bool AllowsTemperature(string baseUrl, string model, string? effort)
+            => !baseUrl.Trim().TrimEnd('/').Equals(OpenAiUrl, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(model) && model.Trim() != Luna)
+                || effort?.Trim() == "none";
 
+        internal string BuildRequestJson(string systemPrompt, string diff)
+        {
             var requestBody = new Dictionary<string, object>
             {
                 ["model"] = _model,
@@ -60,17 +65,38 @@ namespace GitExtensions.AICommitMessage
                 }
             };
 
+            if (!string.IsNullOrEmpty(_reasoningEffort))
+            {
+                if (_baseUrl.Equals("https://openrouter.ai/api/v1", StringComparison.OrdinalIgnoreCase))
+                {
+                    requestBody["reasoning"] = new { effort = _reasoningEffort };
+                }
+                else
+                {
+                    requestBody["reasoning_effort"] = _reasoningEffort;
+                }
+            }
+
             if (_temperature.HasValue)
             {
                 requestBody["temperature"] = _temperature.Value;
             }
 
-            string json = JsonSerializer.Serialize(requestBody);
+            return JsonSerializer.Serialize(requestBody);
+        }
+
+        public async Task<string> CompleteAsync(string systemPrompt, string diff, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(_baseUrl))
+            {
+                throw new InvalidOperationException(
+                    "API base URL is not configured. Set it in Settings → Plugins → AI Commit Message.");
+            }
 
             using HttpClient http = new() { Timeout = TimeSpan.FromSeconds(90) };
             using HttpRequestMessage request = new(HttpMethod.Post, _baseUrl + "/chat/completions")
             {
-                Content = new StringContent(json, Encoding.UTF8, "application/json")
+                Content = new StringContent(BuildRequestJson(systemPrompt, diff), Encoding.UTF8, "application/json")
             };
 
             if (!string.IsNullOrEmpty(_apiKey))

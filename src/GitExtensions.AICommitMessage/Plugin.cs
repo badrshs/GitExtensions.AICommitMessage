@@ -51,9 +51,10 @@ namespace GitExtensions.AICommitMessage
             "surrounding quotes, and no commentary before or after it.";
 
         private readonly BoolSetting _enabled = new("Enabled", "Enable AI commit message generation", false);
-        private readonly StringSetting _baseUrl = new("API base URL", "API base URL (OpenAI-compatible, e.g. https://api.openai.com/v1 or http://localhost:11434/v1)", "https://api.openai.com/v1");
-        private readonly StringSetting _model = new("Model", "Model", "gpt-4o-mini");
-        private readonly StringSetting _temperature = new("Temperature", "Temperature (leave blank for model default; 0 to 2, e.g. 0.2; only set if supported by the model)", "");
+        private readonly StringSetting _baseUrl = new("API base URL", "API base URL", OpenAiClient.OpenAiUrl);
+        private readonly StringSetting _model = new("Model", "Model", OpenAiClient.Luna);
+        private readonly StringSetting _reasoning = new("Reasoning effort", "Reasoning effort (optional)", "");
+        private readonly StringSetting _temperature = new("Temperature", "Temperature (optional, 0 to 2)", "");
         private readonly PasswordSetting _apiKey = new("API key", "API key (leave blank for local servers such as Ollama)", "");
         private readonly StringSetting _systemPrompt = new("System prompt", "System prompt", DefaultSystemPrompt);
         private readonly NumberSetting<int> _maxDiffChars = new("Max diff characters", "Max diff characters sent to the model (0 = no limit)", 12000);
@@ -71,11 +72,44 @@ namespace GitExtensions.AICommitMessage
 
         public override IEnumerable<ISetting> GetSettings()
         {
+            TextBox url = _baseUrl.CustomControl = new TextBox { PlaceholderText = OpenAiClient.OpenAiUrl };
+            TextBox model = new() { PlaceholderText = OpenAiClient.Luna };
+            TextBox effort = new() { PlaceholderText = "Model default (e.g. low, medium, high)" };
+            TextBox temperature = new() { PlaceholderText = "Model default" };
+            Label hint = new() { AutoSize = true };
+
+            void UpdateTemperature(object? sender, EventArgs e)
+            {
+                temperature.Enabled = OpenAiClient.AllowsTemperature(url.Text, model.Text, effort.Text);
+                hint.Text = temperature.Enabled
+                    ? "Leave blank for model defaults. Use “none” to turn off reasoning where supported."
+                    : "Set reasoning effort to “none” to adjust Luna’s temperature.";
+            }
+
+            void ConnectionChanged(object? sender, EventArgs e)
+            {
+                // A settings reload also changes Text. Only reset overrides for user edits.
+                if (sender is TextBox { Modified: true })
+                {
+                    effort.Clear();
+                    temperature.Clear();
+                }
+
+                UpdateTemperature(sender, e);
+            }
+
+            url.TextChanged += ConnectionChanged;
+            model.TextChanged += ConnectionChanged;
+            effort.TextChanged += UpdateTemperature;
+            UpdateTemperature(null, EventArgs.Empty);
+
             yield return _enabled;
             yield return _baseUrl;
-            yield return _model;
-            yield return _temperature;
             yield return _apiKey;
+            yield return new GenerationSetting(_model, model, GetModel);
+            yield return new GenerationSetting(_reasoning, effort, GetReasoning);
+            yield return new GenerationSetting(_temperature, temperature, _temperature.ValueOrDefault);
+            yield return new PseudoSetting(hint, "");
             yield return _maxDiffChars;
 
             // Show the system prompt in a tall, multi-line box so it's readable and editable.
@@ -89,6 +123,18 @@ namespace GitExtensions.AICommitMessage
             };
             yield return _systemPrompt;
         }
+
+        private bool IsFirstRun(SettingsSource settings)
+            => _model[settings] is null && _enabled[settings] is null && _baseUrl[settings] is null
+                && _apiKey[settings] is null && _temperature[settings] is null && _reasoning[settings] is null
+                && _systemPrompt[settings] is null && _maxDiffChars[settings] is null;
+
+        // Git Extensions can omit unchanged defaults. Preserve the old implicit model on upgrade.
+        private string GetModel(SettingsSource settings)
+            => _model[settings] ?? (IsFirstRun(settings) ? OpenAiClient.Luna : "gpt-4o-mini");
+
+        private string GetReasoning(SettingsSource settings)
+            => IsFirstRun(settings) ? "none" : _reasoning.ValueOrDefault(settings);
 
         public override void Register(IGitUICommands gitUiCommands)
         {
@@ -228,7 +274,8 @@ namespace GitExtensions.AICommitMessage
 
             // Read settings on the UI thread.
             string baseUrl = _baseUrl.ValueOrDefault(Settings);
-            string model = _model.ValueOrDefault(Settings);
+            string model = GetModel(Settings);
+            string reasoning = GetReasoning(Settings);
             string temperature = _temperature.ValueOrDefault(Settings);
             string apiKey = _apiKey.ValueOrDefault(Settings);
             string systemPrompt = _systemPrompt.ValueOrDefault(Settings);
@@ -245,7 +292,8 @@ namespace GitExtensions.AICommitMessage
             try
             {
                 // Off the UI thread; the continuation resumes on the UI thread to update the form.
-                string message = await Task.Run(() => GenerateAsync(workingDir!, baseUrl, apiKey, model, temperature, systemPrompt, maxChars));
+                OpenAiClient client = new(baseUrl, apiKey, model, temperature, reasoning);
+                string message = await Task.Run(() => GenerateAsync(workingDir!, client, systemPrompt, maxChars));
                 if (!string.IsNullOrEmpty(message))
                 {
                     SetCommitMessage(form, message);
@@ -270,7 +318,7 @@ namespace GitExtensions.AICommitMessage
             }
         }
 
-        private static async Task<string> GenerateAsync(string workingDir, string baseUrl, string apiKey, string model, string temperature, string systemPrompt, int maxChars)
+        private static async Task<string> GenerateAsync(string workingDir, OpenAiClient client, string systemPrompt, int maxChars)
         {
             string diff = GitHelper.GetStagedDiff(workingDir);
             if (string.IsNullOrWhiteSpace(diff))
@@ -283,7 +331,6 @@ namespace GitExtensions.AICommitMessage
                 diff = diff.Substring(0, maxChars) + "\n\n[diff truncated to fit the configured limit]";
             }
 
-            OpenAiClient client = new(baseUrl, apiKey, model, temperature);
             return await client.CompleteAsync(systemPrompt, diff).ConfigureAwait(false);
         }
 

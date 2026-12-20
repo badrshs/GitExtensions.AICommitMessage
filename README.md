@@ -87,19 +87,37 @@ Prefer the Plugin Manager? See [Install from NuGet](#install-from-nuget-other-ma
 
 ## Configure
 
-Open **Settings → Plugins → AI Commit Message** and fill in the fields:
+Open **Settings → Plugins → AI Commit Message** to configure the plugin.
 
-<img width="820" alt="AI commit message settings in Git Extensions" src="https://github.com/user-attachments/assets/f78f6df1-a96c-4c27-90d3-ffac81d702fc" />
+OpenAI [will retire `gpt-4o-mini` on January 14, 2027](https://developers.openai.com/api/docs/deprecations).
+New installations use its recommended replacement, `gpt-6-luna`. Upgrading preserves your
+existing settings. If you use `gpt-4o-mini` on OpenAI, change **Model** to `gpt-6-luna`,
+set **Reasoning effort** to `none` and leave **Temperature** blank.
 
 | Setting | Notes |
 | --- | --- |
 | **Enabled** | Master switch. Off by default — turn this on first. |
 | **API base URL** | `https://api.openai.com/v1` (OpenAI), `http://localhost:11434/v1` (Ollama), or any OpenAI-compatible base. |
-| **Model** | e.g. `gpt-4o-mini`, `gpt-4o`, or your local model name. |
-| **Temperature** | Leave blank (default) to use the model's default and omit the temperature parameter. Only set a value if your model supports it: `0` to `2`, using a decimal point (e.g. `0.2`). |
 | **API key** | Masked. Leave blank for local servers that don't require auth. |
+| **Model** | Enter the model ID for your provider. Changing the model or base URL clears both generation overrides in the editor. |
+| **Reasoning effort** | Leave blank to use the model default. Enter `none` to explicitly disable reasoning on supported models. Other examples include `low`, `medium` and `high`. |
+| **Temperature** | Leave blank to omit this parameter. If supported, enter `0` to `2` using a decimal point (e.g. `0.2`). |
 | **Max diff characters** | Truncates the diff before sending (`0` = no limit). Default `12000`. |
 | **System prompt** | Steer the style. The default asks for a Conventional-Commits subject plus a body that explains *why*. |
+
+### Provider documentation
+
+[OpenAI Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) defaults to medium reasoning
+when the field is blank. For direct OpenAI requests to Luna, the plugin
+[omits temperature](https://developers.openai.com/api/docs/guides/deployment-checklist#choose-a-model-for-the-workload)
+unless reasoning effort is `none`. Selecting another effort keeps your temperature available if you switch back.
+
+For other models, check which values and combinations your provider supports.
+See [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning),
+[OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
+[Groq](https://console.groq.com/docs/reasoning) and [Ollama](https://docs.ollama.com/api/openai-compatibility).
+The plugin sends `reasoning_effort` for Chat Completions and `reasoning.effort` for the
+standard OpenRouter base URL (`https://openrouter.ai/api/v1`).
 
 ## Build from source
 
