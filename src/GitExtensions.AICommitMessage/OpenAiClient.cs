@@ -103,12 +103,51 @@ namespace GitExtensions.AICommitMessage
                 if (first.TryGetProperty("message", out JsonElement message)
                     && message.TryGetProperty("content", out JsonElement content))
                 {
-                    return content.GetString()?.Trim() ?? string.Empty;
+                    return StripThinkBlock(ReadText(content).Trim());
                 }
             }
 
             throw new InvalidOperationException(
                 "Unexpected API response shape (no choices[0].message.content):\n\n" + Truncate(responseText, 1000));
+        }
+
+        // Some providers return the content as a list of chunks when the model reasons.
+        // Only the "text" chunks are the answer.
+        private static string ReadText(JsonElement content)
+        {
+            if (content.ValueKind != JsonValueKind.Array)
+            {
+                return content.GetString() ?? string.Empty;
+            }
+
+            StringBuilder text = new();
+            foreach (JsonElement chunk in content.EnumerateArray())
+            {
+                if (chunk.TryGetProperty("type", out JsonElement type)
+                    && type.GetString() == "text"
+                    && chunk.TryGetProperty("text", out JsonElement value))
+                {
+                    text.Append(value.GetString());
+                }
+            }
+
+            return text.ToString();
+        }
+
+        // Others put the reasoning in front of the answer as <think>...</think>.
+        // Tags further into the message are left alone, they can be part of the commit message.
+        private static string StripThinkBlock(string text)
+        {
+            const string open = "<think>";
+            const string close = "</think>";
+
+            if (!text.StartsWith(open, StringComparison.Ordinal))
+            {
+                return text;
+            }
+
+            int end = text.IndexOf(close, StringComparison.Ordinal);
+            return end < 0 ? string.Empty : text.Substring(end + close.Length).Trim();
         }
 
         private static string Truncate(string s, int max)
